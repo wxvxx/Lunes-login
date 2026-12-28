@@ -413,7 +413,7 @@ def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
 def login(sb) -> bool:
     print(f"🌐 打开登录页面: {LOGIN_URL}")
     sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=5)
-    time.sleep(8)
+    time.sleep(10)
 
     print("🍪 关闭可能的 Cookie 弹窗...")
     try:

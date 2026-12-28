@@ -402,7 +402,7 @@ def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
                 print(f"⏳ {tag}组件尚未渲染, 不点击, 等待 token...")
 
             next_click = time.time() + CLICK_RETRY + random.uniform(0, CLICK_JITTER)
-        time.sleep(2)
+        time.sleep(5)
 
     ok = bool(turnstile_token(sb))
     print(f"{'✅' if ok else '❌'} {tag}{'已通过' if ok else '未通过'} "

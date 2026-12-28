@@ -20,8 +20,7 @@ LOGIN_URL = "https://betadash.lunes.host/login?next=/"
 FIRST_WAIT   = 3.0    # 首次点击前等待组件渲染
 CLICK_RETRY  = 8.0    # 每轮点击间隔(秒)
 CLICK_JITTER = 2.0    # 随机抖动，降低机器人特征
-CLICK_PER_METHOD = 3  # driver.uc_gui / cdp.solve 各最多 3 次
-
+CLICK_PER_METHOD = 3  # sb.cdp.solve_captcha 最多 3 次
 
 # 通用 JS
 def js(sb, script: str, default=None, errors=None):
@@ -333,50 +332,41 @@ def _expand_turnstile(sb):
         time.sleep(0.5)
 
 
-def click_turnstile(sb, method=0) -> bool:
-    """单次点击尝试（每轮只点一次，不连点，避免打断验证）：
-    0: driver.uc_gui_click_captcha()  —— SeleniumBase 官方 UC 方案 (pyautogui 真实点击)
-    1: sb.cdp.solve_captcha()         —— CDP 可信点击
+def click_turnstile(sb) -> bool:
+    """单次 sb.cdp.solve_captcha() 点击（每轮只点一次，不连点，避免打断验证）。
     返回是否真的发出了点击；token 是否出现由外层轮询判断。
     """
-    drv = getattr(sb, "driver", None)
     cdp = _get_cdp(sb)
-
-    if method == 0:
-        if drv is not None and hasattr(drv, "uc_gui_click_captcha"):
+    if cdp is not None and hasattr(cdp, "solve_captcha"):
+        try:
+            print("🖱️ 调用 sb.cdp.solve_captcha() ...")
             try:
-                print("🖱️ 调用 driver.uc_gui_click_captcha() ...")
-                drv.uc_gui_click_captcha()
-                return True
-            except Exception as e:
-                print(f"⚠️ uc_gui_click_captcha 出错: {e}")
-        return False
-
-    if method == 1:
-        if cdp is not None and hasattr(cdp, "solve_captcha"):
-            try:
-                print("🖱️ 调用 sb.cdp.solve_captcha() ...")
-                try:
-                    cdp.bring_active_window_to_front()
-                except Exception:
-                    pass
-                cdp.solve_captcha()
-                return True
-            except Exception as e:
-                print(f"⚠️ cdp.solve_captcha 出错: {e}")
-        return False
+                cdp.bring_active_window_to_front()
+            except Exception:
+                pass
+            cdp.solve_captcha()
+            return True
+        except Exception as e:
+            print(f"⚠️ cdp.solve_captcha 出错: {e}")
     return False
 
 
 def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
-    """轮询 token；driver.uc_gui_click_captcha 与 cdp.solve_captcha
-    各最多 3 次，总共 6 次。组件尚未渲染时只等待，不空点。"""
+    """轮询 token；只用 sb.cdp.solve_captcha() 点击，最多 3 次。
+    组件尚未渲染时只等待，不空点。"""
     print(f"🛡️ 处理 {tag} 验证...")
 
     if turnstile_token(sb):
         print(f"✅ {tag}已静默通过(已获取 token)")
         return True
 
+    # 直接激活 CDP 模式（会重新导航），激活后重填表单并等待组件渲染
+    if ensure_cdp(sb) is None:
+        print("❌ CDP 不可用，停止尝试")
+        return False
+    if turnstile_token(sb):
+        print(f"✅ {tag}已静默通过(已获取 token)")
+        return True
     if not wait_turnstile_present(sb, timeout=12):
         print("⚠️ 未检测到 Turnstile 组件")
         return False
@@ -385,40 +375,23 @@ def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
 
     deadline = time.time() + timeout
     next_click = time.time() + FIRST_WAIT
-    used = [0, 0]      # [uc_gui 次数, cdp 次数]
-    total_clicks = 0
-    max_total = CLICK_PER_METHOD * 2
+    clicks = 0
 
     while time.time() < deadline:
         if turnstile_token(sb):
             print(f"✅ {tag}已通过(已获取 token)")
             return True
 
-        if time.time() >= next_click and total_clicks < max_total:
-            method = 0 if used[0] < CLICK_PER_METHOD else 1
-            if used[method] >= CLICK_PER_METHOD:
-                break
+        if time.time() >= next_click and clicks < CLICK_PER_METHOD:
             st = js(sb, _STATE_JS, {}) or {}
-            print(f"🔎 第 {total_clicks + 1} 轮状态: present={st.get('present')} "
+            print(f"🔎 第 {clicks + 1} 轮状态: present={st.get('present')} "
                   f"iframe={st.get('iframe')} box={st.get('box')} "
                   f"token={st.get('token')} win={st.get('win')}")
 
             if st.get("present") or st.get("iframe"):
-                if method == 1 and _get_cdp(sb) is None:
-                    if ensure_cdp(sb) is None:
-                        print("❌ CDP 不可用，停止尝试")
-                        break
-                    # 激活 CDP 后可能已静默通过
-                    if turnstile_token(sb):
-                        print(f"✅ {tag}已通过(已获取 token)")
-                        return True
-                    _expand_turnstile(sb)
-
-                used[method] += 1
-                total_clicks += 1
-                print(f"🖱️ 第 {total_clicks}/{max_total} 次点击 "
-                      f"({'uc_gui' if method == 0 else 'cdp'} {used[method]}/{CLICK_PER_METHOD})...")
-                click_turnstile(sb, method=method)
+                clicks += 1
+                print(f"🖱️ 第 {clicks}/{CLICK_PER_METHOD} 次点击 (cdp.solve_captcha)...")
+                click_turnstile(sb)
                 try:
                     sb.save_screenshot("turnstile_debug.png")
                     time.sleep(1.5)
@@ -429,18 +402,18 @@ def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
                 print(f"⏳ {tag}组件尚未渲染, 不点击, 等待 token...")
 
             next_click = time.time() + CLICK_RETRY + random.uniform(0, CLICK_JITTER)
-        time.sleep(2)
+        time.sleep(5)
 
     ok = bool(turnstile_token(sb))
     print(f"{'✅' if ok else '❌'} {tag}{'已通过' if ok else '未通过'} "
-          f"(uc_gui={used[0]}/{CLICK_PER_METHOD}, cdp={used[1]}/{CLICK_PER_METHOD})")
+          f"(cdp={clicks}/{CLICK_PER_METHOD})")
     return ok
 
 
 def login(sb) -> bool:
     print(f"🌐 打开登录页面: {LOGIN_URL}")
     sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=5)
-    time.sleep(8)
+    time.sleep(10)
 
     print("🍪 关闭可能的 Cookie 弹窗...")
     try:
@@ -453,7 +426,7 @@ def login(sb) -> bool:
         pass
 
     _fill_credentials(sb)
-    time.sleep(5)
+    time.sleep(8)
 
     if js(sb, TURNSTILE_EXISTS_JS, False):
         if not handle_turnstile(sb):
@@ -571,7 +544,6 @@ def main():
         else:
             print("\n❌ 登录失败，终止后续续期操作。")
             send_tg_message("❌", "登录失败", "")
-
 
 if __name__ == "__main__":
     main()

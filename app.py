@@ -426,7 +426,7 @@ def login(sb) -> bool:
         pass
 
     _fill_credentials(sb)
-    time.sleep(5)
+    time.sleep(8)
 
     if js(sb, TURNSTILE_EXISTS_JS, False):
         if not handle_turnstile(sb):
